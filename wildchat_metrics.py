@@ -160,6 +160,70 @@ class WildChatMetrics:
     template_by_day_df: pl.DataFrame = None
     template_groups_df: pl.DataFrame = None  # fingerprint + count, sorted desc
     template_daily_by_fp_df: pl.DataFrame = None  # fingerprint + date + count
+    template_hashes_df: pl.DataFrame = None
+    no_template_dfs: dict = None
+
+
+def _build_no_template_dfs(filt_df, template_hashes_df, intent_cols, domain_cols):
+    """Filter templated conversations and recompute cohort-dependent metrics."""
+    no_template_df = (
+        filt_df.join(template_hashes_df, on="conversation_hash", how="anti")
+        .drop(["day_index", "day_group"])
+        .with_columns(pl.col("date").rank("dense").over("hashed_ip").alias("day_index"))
+        .with_columns(pl.col("day_index").max().over("hashed_ip").alias("day_group"))
+    )
+
+    first_seen = no_template_df.group_by("hashed_ip").agg(
+        pl.col("date").min().alias("first_date")
+    )
+    repeat_by_day_df = (
+        no_template_df.join(first_seen, on="hashed_ip")
+        .with_columns(
+            (pl.col("date") > pl.col("first_date")).cast(pl.Int8).alias("is_repeat")
+        )
+        .group_by("date")
+        .agg(
+            pl.col("is_repeat").mean().alias("repeat_frac"),
+            (pl.col("is_repeat").std() / pl.len().sqrt()).alias("repeat_se"),
+        )
+        .sort("date")
+    )
+
+    return {
+        "conv_by_day_df": no_template_df.group_by("date").len().rename(
+            {"len": "conv_count"}
+        ).sort("date"),
+        "user_by_day_df": no_template_df.group_by("date").agg(
+            pl.col("hashed_ip").n_unique().alias("user_count")
+        ).sort("date"),
+        "mssgs_by_day_df": no_template_df.group_by("date").agg(
+            pl.col("turn").mean().alias("turn_count_mean"),
+            (pl.col("turn").std() / pl.len().sqrt()).alias("turn_count_se"),
+        ).sort("date"),
+        "complete_day_df": no_template_df.group_by("date").agg(
+            pl.col("completed").mean().alias("completed_mean"),
+            (pl.col("completed").std() / pl.len().sqrt()).alias("completed_se"),
+        ).sort("date"),
+        "repeat_by_day_df": repeat_by_day_df,
+        "sent_len_by_day_df": (
+            no_template_df.filter(pl.col("language") == "English")
+            .group_by("date")
+            .agg(
+                pl.col("mean_sentence_len_words").mean().alias("sent_len_mean"),
+                (pl.col("mean_sentence_len_words").std() / pl.len().sqrt()).alias("sent_len_se"),
+            )
+            .sort("date")
+        ),
+        "intent_day_mean_df": no_template_df.group_by("date").agg(
+            [pl.col(c).mean().alias(f"{c}_mean") for c in intent_cols]
+            + [(pl.col(c).std() / pl.len().sqrt()).alias(f"{c}_se") for c in intent_cols]
+        ).sort("date"),
+        "domain_day_mean_df": no_template_df.group_by("date").agg(
+            [pl.col(c).mean().alias(f"{c}_mean") for c in domain_cols]
+            + [(pl.col(c).std() / pl.len().sqrt()).alias(f"{c}_se") for c in domain_cols]
+        ).sort("date"),
+        "activity_df": no_template_df.filter(pl.col("day_group") <= 45),
+    }
 
 
 # ── Loader ─────────────────────────────────────────────────────────────────────
@@ -244,8 +308,9 @@ def load_metrics(dataset="wildchat-4.8m", data_dir=None, cache_path=None, use_ca
     elif cache_path is None:
         cache_path = cfg.cache_path
 
-    os.makedirs(f"{OUTPUT_DIR}/wildchat-full", exist_ok=True)
-    os.makedirs(f"{OUTPUT_DIR}/wildchat-trunc", exist_ok=True)
+    sub = "" if cfg.name == "wildchat-4.8m" else f"{cfg.name}-plots/"
+    os.makedirs(f"{OUTPUT_DIR}/{sub}wildchat-full", exist_ok=True)
+    os.makedirs(f"{OUTPUT_DIR}/{sub}wildchat-trunc", exist_ok=True)
 
     if use_cache and cache_path and os.path.exists(cache_path):
         print(f"Loading cached metrics from {cache_path}...")
@@ -343,8 +408,7 @@ def load_metrics(dataset="wildchat-4.8m", data_dir=None, cache_path=None, use_ca
     print("# Unique Conversations:", filt_df['conversation_hash'].n_unique())
     print("# Unique IPs:", filt_df['hashed_ip'].n_unique())
 
-    # Drop columns only needed during loading/filtering
-    filt_df = filt_df.drop('conversation_hash', 'timestamp', 'state', 'country')
+    filt_df = filt_df.drop('timestamp', 'state', 'country')
 
     # ── Day indices ──
     filt_df = filt_df.with_columns(pl.col('date').rank('dense').over('hashed_ip').alias('day_index'))
@@ -431,7 +495,7 @@ def load_metrics(dataset="wildchat-4.8m", data_dir=None, cache_path=None, use_ca
     # ── Activity-group filtering ──
     # Full version
     filt_df_ag = filt_df.filter(pl.col("day_group") <= 45)
-    ag_versions = [(f"{OUTPUT_DIR}/wildchat-full", filt_df_ag, "")]
+    ag_versions = [(f"{OUTPUT_DIR}/{sub}wildchat-full", filt_df_ag, "")]
 
     # Truncated version: recompute day_index/day_group on pre-cutoff data.
     # Skipped entirely when cfg.cutoff is None.
@@ -440,7 +504,7 @@ def load_metrics(dataset="wildchat-4.8m", data_dir=None, cache_path=None, use_ca
         _trunc_base = _trunc_base.with_columns(pl.col('date').rank('dense').over('hashed_ip').alias('day_index'))
         _trunc_base = _trunc_base.with_columns(pl.col('day_index').max().over('hashed_ip').alias('day_group'))
         filt_df_trunc_ag = _trunc_base.filter(pl.col("day_group") <= 45)
-        ag_versions.append((f"{OUTPUT_DIR}/wildchat-trunc", filt_df_trunc_ag, "_trunc"))
+        ag_versions.append((f"{OUTPUT_DIR}/{sub}wildchat-trunc", filt_df_trunc_ag, "_trunc"))
 
     m = WildChatMetrics(
         intent_cols=intent_cols,
@@ -467,6 +531,15 @@ def load_metrics(dataset="wildchat-4.8m", data_dir=None, cache_path=None, use_ca
 
     # Compute template metrics inline from source conversations
     ensure_template_metrics(m, cache_path=None)
+
+    m.no_template_dfs = _build_no_template_dfs(
+        m.filt_df_all, m.template_hashes_df, m.intent_cols, m.domain_cols
+    )
+    no_template_dir = f"{OUTPUT_DIR}/{sub}wildchat-no-templated"
+    os.makedirs(no_template_dir, exist_ok=True)
+    m.ag_versions.append(
+        (no_template_dir, m.no_template_dfs["activity_df"], "_no_templated")
+    )
 
     if cache_path:
         print(f"Caching metrics to {cache_path}...")
@@ -561,6 +634,11 @@ def ensure_template_metrics(m: WildChatMetrics, source_data_dir=None, cache_path
         .sort(["fingerprint", "date"])
     )
     m.template_daily_by_fp_df = template_daily_by_fp_df
+    m.template_hashes_df = (
+        text_df.join(template_fps, on="fingerprint", how="semi")
+        .select("conversation_hash")
+        .unique()
+    )
 
     if cache_path:
         print(f"Re-saving cache to {cache_path}...")

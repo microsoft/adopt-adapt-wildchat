@@ -37,7 +37,7 @@ FONT_SUPTITLE = 43      # large figure super-titles (halves)
 
 # ── Multi-dataset helpers ─────────────────────────────────────────────────────
 
-def _plot_versions(m: WildChatMetrics):
+def _plot_versions(m: WildChatMetrics, include_no_templated=True):
     """Return [(dir_name, use_full, tsuffix)] for this dataset.
 
     All output dirs live under OUTPUT_DIR; non-4.8m datasets add a '{name}-plots/'
@@ -56,15 +56,28 @@ def _plot_versions(m: WildChatMetrics):
         trunc_dir = f"{OUTPUT_DIR}/{sub}wildchat-trunc"
         os.makedirs(trunc_dir, exist_ok=True)
         versions.append((trunc_dir, False, "_trunc"))
+    if include_no_templated:
+        no_template_dir = f"{OUTPUT_DIR}/{sub}wildchat-no-templated"
+        os.makedirs(no_template_dir, exist_ok=True)
+        versions.append((no_template_dir, True, "_no_templated"))
     return versions
 
 
-def _ds_title(m: WildChatMetrics, use_full):
+def _version_df(m: WildChatMetrics, attr, use_full, tsuffix):
+    if tsuffix == "_no_templated":
+        return m.no_template_dfs[attr]
+    df = getattr(m, attr)
+    return df if use_full else trunc(df)
+
+
+def _ds_title(m: WildChatMetrics, use_full, tsuffix=""):
     """Return display title: 'WildChat-4.8M (Full)', 'WildChat-1M', etc."""
     _labels = {"wildchat-4.8m": "WildChat-4.8M", "wildchat-1m": "WildChat-1M"}
     cfg = m.dataset
     label = _labels.get(cfg.name, cfg.name) if cfg is not None else "WildChat-4.8M"
     has_cutoff = cfg is not None and cfg.cutoff is not None
+    if tsuffix == "_no_templated":
+        return label + " (Filtered)"
     return label + (" (Full)" if (use_full and has_cutoff) else "")
 
 
@@ -92,8 +105,8 @@ def plot_activity_over_time(m: WildChatMetrics):
     k_fmt = FuncFormatter(lambda x, _: f'{x/1000:.0f}k' if x >= 1000 else f'{x:.0f}')
 
     for dir_name, use_full, tsuffix in _plot_versions(m):
-        _conv_df = m.conv_by_day_df if use_full else trunc(m.conv_by_day_df)
-        _user_df = m.user_by_day_df if use_full else trunc(m.user_by_day_df)
+        _conv_df = _version_df(m, "conv_by_day_df", use_full, tsuffix)
+        _user_df = _version_df(m, "user_by_day_df", use_full, tsuffix)
 
         conv_counts = _conv_df['conv_count'].to_numpy().astype(float)
         conv_smoothed = uniform_filter1d(conv_counts, size=14)
@@ -136,7 +149,7 @@ def plot_activity_over_time(m: WildChatMetrics):
             axes[1].tick_params(axis='x', labelrotation=30)
             plt.setp(axes[1].get_xticklabels(), ha='right')
 
-            axes[0].set_title(_ds_title(m, use_full), fontsize=FONT_LABEL)
+            axes[0].set_title(_ds_title(m, use_full, tsuffix), fontsize=FONT_LABEL)
             plt.tight_layout(rect=[0, 0, 1, 0.95])
 
             suffix = "_log" if log_scale else ""
@@ -146,7 +159,7 @@ def plot_activity_over_time(m: WildChatMetrics):
 
 def plot_repeat_user_fraction(m: WildChatMetrics):
     for dir_name, use_full, tsuffix in _plot_versions(m):
-        _df = m.repeat_by_day_df if use_full else trunc(m.repeat_by_day_df)
+        _df = _version_df(m, "repeat_by_day_df", use_full, tsuffix)
 
         fig, ax = plt.subplots(figsize=(5, 4))
         ax.yaxis.set_major_formatter(PercentFormatter(1.0))
@@ -159,7 +172,7 @@ def plot_repeat_user_fraction(m: WildChatMetrics):
         ax.errorbar(dates, means, yerr=se, fmt='.', color=wildchat_color, alpha=0.2, ms=4, elinewidth=0.5)
         ax.plot(dates, smoothed, '-', color=wildchat_color, linewidth=2)
         ax.set_ylabel('Repeat User Fraction', fontsize=FONT_LABEL)
-        ax.set_title(_ds_title(m, use_full), fontsize=FONT_LABEL)
+        ax.set_title(_ds_title(m, use_full, tsuffix), fontsize=FONT_LABEL)
         ax.tick_params(axis='both', labelsize=FONT_TICK)
         ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m'))
         ax.xaxis.set_major_locator(mdates.MonthLocator(interval=4 if use_full else 3))
@@ -175,8 +188,8 @@ def plot_repeat_user_fraction(m: WildChatMetrics):
 
 def plot_messages_and_sentence_length(m: WildChatMetrics):
     for dir_name, use_full, tsuffix in _plot_versions(m):
-        _mssgs = m.mssgs_by_day_df if use_full else trunc(m.mssgs_by_day_df)
-        _sent = m.sent_len_by_day_df if use_full else trunc(m.sent_len_by_day_df)
+        _mssgs = _version_df(m, "mssgs_by_day_df", use_full, tsuffix)
+        _sent = _version_df(m, "sent_len_by_day_df", use_full, tsuffix)
 
         fig, axes = plt.subplots(2, 1, figsize=(5, 8), sharex=True)
 
@@ -224,14 +237,14 @@ def plot_messages_and_sentence_length(m: WildChatMetrics):
         axes[1].tick_params(axis='x', labelrotation=30)
         plt.setp(axes[1].get_xticklabels(), ha='right')
 
-        axes[0].set_title(_ds_title(m, use_full), fontsize=FONT_LABEL)
+        axes[0].set_title(_ds_title(m, use_full, tsuffix), fontsize=FONT_LABEL)
         plt.tight_layout(rect=[0, 0, 1, 0.95])
         plt.savefig(f"{dir_name}/activity_over_time_avg_mssgs_and_sent_len_wildchat{tsuffix}.pdf", bbox_inches='tight')
 
 
 def plot_completion_over_time(m: WildChatMetrics):
     for dir_name, use_full, tsuffix in _plot_versions(m):
-        _df = m.complete_day_df if use_full else trunc(m.complete_day_df)
+        _df = _version_df(m, "complete_day_df", use_full, tsuffix)
 
         fig, ax = plt.subplots(figsize=(5, 4))
         ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
@@ -244,7 +257,7 @@ def plot_completion_over_time(m: WildChatMetrics):
         ax.errorbar(dates, means, yerr=se, fmt='.', color=wildchat_color, alpha=0.2, ms=4, elinewidth=0.5)
         ax.plot(dates, smoothed, '-', color=wildchat_color, linewidth=2)
         ax.set_ylabel('Completion Rate', fontsize=FONT_LABEL)
-        ax.set_title(_ds_title(m, use_full), fontsize=FONT_LABEL)
+        ax.set_title(_ds_title(m, use_full, tsuffix), fontsize=FONT_LABEL)
         ax.tick_params(axis='both', labelsize=FONT_TICK)
         ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m'))
         ax.xaxis.set_major_locator(mdates.MonthLocator(interval=4 if use_full else 3))
@@ -267,7 +280,7 @@ def _plot_intent_panel(m: WildChatMetrics, intents, tag, r_top_right=False):
     n = len(intents)
 
     for dir_name, use_full, tsuffix in _plot_versions(m):
-        _df = m.intent_day_mean_df if use_full else trunc(m.intent_day_mean_df)
+        _df = _version_df(m, "intent_day_mean_df", use_full, tsuffix)
 
         fig, axes = plt.subplots(n, 1, figsize=(5, 3.5 * n), sharex=True)
         if n == 1:
@@ -310,7 +323,7 @@ def _plot_intent_panel(m: WildChatMetrics, intents, tag, r_top_right=False):
             for ax in axes:
                 ax.axvline(VLINE_DATE, color='black', linestyle='--', linewidth=1)
 
-        fig.suptitle(_ds_title(m, use_full), fontsize=FONT_TICK_PANEL, y=0.94, x=0.52)
+        fig.suptitle(_ds_title(m, use_full, tsuffix), fontsize=FONT_TICK_PANEL, y=0.94, x=0.52)
         plt.tight_layout(rect=[0, 0, 1, 0.95])
         plt.savefig(f"{dir_name}/intent_over_time_{tag}_wildchat{tsuffix}.pdf", bbox_inches='tight', pad_inches=0)
         plt.close()
@@ -350,7 +363,7 @@ def plot_completion_by_activity_group(m: WildChatMetrics):
         r = pearsonr(complete_by_group_df['day_group'], complete_by_group_df['completed_mean'])
         print(f"Pearson correlation for completion by activity group{tsuffix}: R={r.statistic:.5f}, p={r.pvalue:.3g}")
         ax.text(0.02, 0.98, _r_label(r.statistic, r.pvalue), transform=ax.transAxes, ha="left", va="top", fontsize=FONT_LABEL)
-        _title = _ds_title(m, tsuffix == '')
+        _title = _ds_title(m, tsuffix == '', tsuffix)
         ax.set_title(_title, fontsize=FONT_LABEL)
         plt.savefig(f"{dir_name}/complete_by_group_wildchat{tsuffix}.pdf", bbox_inches='tight', pad_inches=0)
         plt.close()
@@ -414,7 +427,7 @@ def plot_activity_by_activity_group(m: WildChatMetrics):
         axs[2].text(0.02, 0.98, _r_label(r.statistic, r.pvalue), transform=axs[2].transAxes, ha="left", va="top", fontsize=FONT_LABEL)
 
         axs[-1].set_xlabel("# Days Active", fontsize=FONT_LABEL)
-        axs[0].set_title(_ds_title(m, tsuffix == ''), fontsize=FONT_LABEL)
+        axs[0].set_title(_ds_title(m, tsuffix == '', tsuffix), fontsize=FONT_LABEL)
         plt.tight_layout(rect=[0, 0, 1, 0.95])
         fig.subplots_adjust(left=0.28)
         plt.savefig(f"{dir_name}/activity_group_wildchat{tsuffix}.pdf", bbox_inches='tight', pad_inches=0)
@@ -429,10 +442,8 @@ def plot_activity_trajectory_quarters(m: WildChatMetrics):
     activity_labels = {'turn': '# Msgs.\n/ Conv.', 'sent_len': 'Sent.\nLen.', 'completed': 'Compl. Rate'}
     activity_cols = ['turn', 'sent_len', 'completed']
 
-    is_full_version = {m.ag_versions[0][0]: True}  # first entry is full
-
     for dir_name, _filt, tsuffix in m.ag_versions:
-        is_full = dir_name in is_full_version
+        is_full = tsuffix != "_trunc"
 
         quarter_df = (
             _filt.filter(pl.col('day_group') > 3)
@@ -589,7 +600,7 @@ def plot_activity_trajectory_quarters(m: WildChatMetrics):
                 axes[i][3].set_title("Population", fontsize=FONT_PANEL_HEADER)
 
         fig.subplots_adjust(hspace=0, wspace=0)
-        plt.suptitle(_ds_title(m, tsuffix == ''), ha='center', fontsize=FONT_PANEL_HEADER, y=0.98)
+        plt.suptitle(_ds_title(m, tsuffix == '', tsuffix), ha='center', fontsize=FONT_PANEL_HEADER, y=0.98)
         plt.savefig(f"{dir_name}/activity_level_lifetime_changes_quarters_wildchat{tsuffix}.pdf", bbox_inches='tight')
         plt.close()
 
@@ -772,7 +783,7 @@ def plot_intent_trajectory_quarters(m: WildChatMetrics, annotate=True):
                 axes[i][3].set_title("Population", fontsize=FONT_PANEL_HEADER)
 
         fig.subplots_adjust(hspace=0, wspace=0)
-        plt.suptitle(_ds_title(m, tsuffix == ''), ha='center', fontsize=FONT_PANEL_HEADER, y=0.915)
+        plt.suptitle(_ds_title(m, tsuffix == '', tsuffix), ha='center', fontsize=FONT_PANEL_HEADER, y=0.915)
         plt.savefig(f"{dir_name}/intent_lifetime_change_quarters_wildchat{tsuffix}.pdf", bbox_inches='tight')
         plt.close()
 
@@ -841,7 +852,7 @@ def plot_completion_vs_intent_activity(m: WildChatMetrics):
         ax.tick_params(axis='y', labelsize=FONT_TICK)
         ax.tick_params(axis='x', labelsize=FONT_TICK)
 
-        ax.set_title(_ds_title(m, tsuffix == ''), fontsize=FONT_LABEL)
+        ax.set_title(_ds_title(m, tsuffix == '', tsuffix), fontsize=FONT_LABEL)
 
         plt.savefig(f"{dir_name}/completed_vs_active_days_intent_prop_corr_wildchat{tsuffix}.pdf",
                      bbox_inches='tight', pad_inches=0)
@@ -1021,7 +1032,7 @@ def plot_domain_trajectory_quarters(m: WildChatMetrics, page=1):
                 axes[cwe_idx][k].set_yticks([0.10, 0.20, 0.30])
 
         fig.subplots_adjust(hspace=0, wspace=0)
-        plt.suptitle(_ds_title(m, tsuffix == ''), ha='center', fontsize=FONT_PANEL_HEADER, y=0.9)
+        plt.suptitle(_ds_title(m, tsuffix == '', tsuffix), ha='center', fontsize=FONT_PANEL_HEADER, y=0.9)
         plt.savefig(f"{dir_name}/domain_lifetime_change_quarters_wildchat_{page}{tsuffix}.pdf", bbox_inches='tight')
         plt.close()
 
@@ -1035,7 +1046,7 @@ def plot_template_over_time(m: WildChatMetrics):
     ensure_template_metrics(m)
     k_fmt = FuncFormatter(lambda x, _: f'{x/1000:.0f}k' if x >= 1000 else f'{x:.0f}')
 
-    for dir_name, use_full, tsuffix in _plot_versions(m):
+    for dir_name, use_full, tsuffix in _plot_versions(m, include_no_templated=False):
         _df = m.template_by_day_df if use_full else trunc(m.template_by_day_df)
 
         dates = _df['date']
@@ -1070,7 +1081,7 @@ def plot_template_over_time(m: WildChatMetrics):
             if _show_vline(m, use_full):
                 ax.axvline(VLINE_DATE, color='black', linestyle='--', linewidth=1)
 
-        axes[1].set_title(_ds_title(m, use_full), fontsize=FONT_LABEL, pad=12)
+        axes[1].set_title(_ds_title(m, use_full, tsuffix), fontsize=FONT_LABEL, pad=12)
         plt.tight_layout()
         plt.savefig(f"{dir_name}/template_over_time_wildchat{tsuffix}.pdf", bbox_inches='tight', pad_inches=0)
         plt.close()
@@ -1447,7 +1458,7 @@ def plot_num_unique_categories_quarters(m: WildChatMetrics):
                     axes[i][j].set_title(level.title(), fontsize=FONT_ANNOT_LG)
 
         fig.subplots_adjust(hspace=0, wspace=0)
-        plt.suptitle(_ds_title(m, tsuffix == ''), ha='center', fontsize=FONT_ANNOT_LG, y=1.01)
+        plt.suptitle(_ds_title(m, tsuffix == '', tsuffix), ha='center', fontsize=FONT_ANNOT_LG, y=1.01)
         plt.savefig(f"{dir_name}/num_unique_categories_lifetime_change_quarters_wildchat{tsuffix}.pdf",
                      bbox_inches='tight')
         plt.close()
@@ -1476,7 +1487,7 @@ def main():
     # Metrics loading is the expensive step; do it once and reuse for every plot.
     m = load_metrics(dataset=args.dataset, use_cache=not args.no_cache)
 
-    # Core figures (mirrors the active cells of wildchat_fast.ipynb).
+    # Core figures
     steps = [
         ("Activity over time", plot_activity_over_time),
         ("Repeat-user fraction", plot_repeat_user_fraction),
