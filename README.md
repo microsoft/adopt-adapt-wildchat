@@ -1,6 +1,6 @@
 # Code for "Adopt ≠ Adapt"
 This repository accompanies the paper
-> Rebecca M. M. Hicke and Kiran Tomlinson. Adopt ≠ Adapt: Longitudinal Analyses of LLM Conversations in the Wild. arXiv, 2026. https://arxiv.org/abs/2605.29018
+> Rebecca M. M. Hicke and Kiran Tomlinson. Adopt ≠ Adapt: Longitudinal Analyses of LLM Conversations in the Wild. EMNLP 2026. https://arxiv.org/abs/2605.29018
 
 ## Contents
 This repository contains code for running LLM classifiers on WildChat data and making all WildChat plots from the paper. 
